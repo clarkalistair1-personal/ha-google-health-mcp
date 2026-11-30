@@ -1,0 +1,28 @@
+configuration:
+  tailscale_auth_key:
+    name: Tailscale auth key
+    description: >-
+      One-off auth key from the Tailscale admin console (Settings, Keys). Only used for the
+      app's first connection to your tailnet.
+  tailscale_hostname:
+    name: Tailscale machine name
+    description: >-
+      Name of the app's machine in your tailnet. Your public address becomes
+      https://<name>.<your-tailnet>.ts.net
+  connector_auth:
+    name: Connector security
+    description: >-
+      oauth (recommended): Claude signs in with Google, and only allowed accounts get access.
+      secret_url: the endpoint is protected only by a long random URL (works with a Desktop OAuth client).
+  allowed_emails:
+    name: Allowed Google accounts
+    description: >-
+      Google accounts allowed to connect Claude. Leave empty to allow only the account that
+      signed in to Google Health.
+  public_url:
+    name: Public URL override
+    description: >-
+      Only if you expose the app some other way than the built-in Tailscale Funnel, e.g.
+      https://health.example.com
+network:
+  8099/tcp: Optional LAN port. Not needed with Tailscale Funnel.

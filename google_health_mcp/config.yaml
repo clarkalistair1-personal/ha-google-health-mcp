@@ -1,0 +1,30 @@
+name: Health MCP for Google Health
+version: "0.3.1"
+slug: google_health_mcp
+url: https://github.com/clarkalistair1-personal/ha-google-health-mcp
+description: Let Claude read your Fitbit / Pixel Watch data via the Google Health API (unofficial)
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: application
+boot: auto
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:heart-pulse
+panel_title: Google Health
+options:
+  tailscale_hostname: google-health
+  connector_auth: oauth
+  allowed_emails: []
+schema:
+  tailscale_auth_key: password?
+  tailscale_hostname: str
+  connector_auth: list(oauth|secret_url)
+  allowed_emails:
+    - email
+  public_url: url?
+ports:
+  8099/tcp: null
+ports_description:
+  8099/tcp: "Optional LAN port. Not needed with Tailscale Funnel."

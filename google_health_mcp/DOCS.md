@@ -1,15 +1,15 @@
 # Health MCP for Google Health
 
-Lets Claude (and other MCP clients) read your Fitbit / Pixel Watch data through the
+Lets Claude, ChatGPT and other MCP clients read your Fitbit / Pixel Watch data through the
 Google Health API: steps, distance, calories, Active Zone Minutes, heart rate, resting
 heart rate, HRV, SpO2, sleep, exercise and weight. It runs on your Home Assistant box,
-so it works from Claude on the web, desktop and phone with your computer off.
+so it works from the web, desktop and phone apps with your computer off.
 
 **Unofficial.** Not affiliated with, endorsed or supported by Google, Fitbit or Anthropic.
 
 Everything below is a one-off, about 20–30 minutes. You need a Google account with
-Fitbit / Pixel Watch data, a free Tailscale account and a Claude plan that supports
-custom connectors.
+Fitbit / Pixel Watch data, a free Tailscale account, and Claude (a plan with custom
+connectors) or ChatGPT (a plan with Developer mode).
 
 ---
 
@@ -59,13 +59,27 @@ continue past the "Google hasn't verified this app" warning (Advanced → Go to 
 The account you sign in with becomes the only account allowed to connect Claude
 (change with *Allowed Google accounts*).
 
-## 4. Connect Claude
+## 4. Connect Claude or ChatGPT
 
-In claude.ai: **Settings → Connectors → Add custom connector**. Paste
-`https://google-health.<your-tailnet>.ts.net/mcp` (shown in the panel) and leave the
-OAuth fields blank. Click **Connect** and sign in with the allowed Google account.
+Your connector address is `https://google-health.<your-tailnet>.ts.net/mcp` (shown in
+the panel). Both apps sign in with Google, and only allowed accounts get in. You can
+connect both at once; each appears as its own session in the panel.
 
-Then, in a new chat with the connector enabled, try:
+**Claude**
+
+1. **Settings → Connectors → Add custom connector**.
+2. Name it (e.g. *Google Health*), paste the address, leave the OAuth fields blank and
+   click **Add**.
+3. Click **Connect** and sign in with the allowed Google account.
+
+**ChatGPT** (needs a plan with Developer mode)
+
+1. **Settings → Apps & Connectors → Advanced settings** and turn on **Developer mode**.
+2. **Settings → Apps → Create app**. Name it, paste the address, choose
+   **Authentication: OAuth**, tick the confirmation and create it.
+3. Sign in with the allowed Google account when prompted.
+
+Then, in a new chat with the connector or app enabled, try:
 - "Give me my day summary for yesterday"
 - "How has my resting heart rate and HRV trended this month?"
 - "Show my steps per week since September"
@@ -103,12 +117,12 @@ Google's own daily roll-up, which already combines devices.
 - **Narrow exposure.** Funnel publishes only this app's port, not Home Assistant or your
   network. The setup panel only answers through Home Assistant's own (logged-in)
   interface.
-- **OAuth on the endpoint.** Claude gets a 1-hour access token and a rotating 90-day
+- **OAuth on the endpoint.** Each connected app gets a 1-hour access token and a rotating 90-day
   refresh token, issued only after Google sign-in with an allowed account. Tokens are
   stored only as SHA-256 hashes. **Sign out all Claude sessions** in the panel revokes
-  everything immediately.
+  every connected app (Claude and ChatGPT) immediately.
 - **Your data stays yours.** Health data goes from Google to this app to your Claude
-  conversation; the app stores nothing but OAuth tokens and settings in its `/data`
+  or ChatGPT conversation; the app stores nothing but OAuth tokens and settings in its `/data`
   folder.
 - **Backups.** Home Assistant backups include this app's data, i.e. your Google refresh
   token. Exclude this app from backups that leave your home (e.g. cloud backups) if
@@ -128,8 +142,8 @@ raise an issue if a new app version isn't out yet).
   The message includes Tailscale's own link. Restart the app afterwards.
 - **"Claude sign-in needs a Web application OAuth client"**: you saved a Desktop client.
   Create a Web application client (step 2.3) and paste that instead.
-- **Claude says the connector failed to connect**: check the panel shows Funnel live and
+- **Claude or ChatGPT says the connection failed**: check the panel shows Funnel live and
   your account under "Google accounts allowed to connect". Then remove and re-add the
-  connector.
+  connector or app.
 - **Tools return a Google sign-in error**: open the panel and click **Sign in with
   Google** again.

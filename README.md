@@ -1,12 +1,12 @@
 # Health MCP for Google Health
 
-A Home Assistant app that lets **Claude** read your **Fitbit / Pixel Watch** data through
+A Home Assistant app that lets **Claude** or **ChatGPT** read your **Fitbit / Pixel Watch** data through
 the **Google Health API**: sleep, resting heart rate, HRV, steps, distance, calories,
 Active Zone Minutes, exercise, weight and more.
 
 It runs on your Home Assistant box and publishes itself with **Tailscale Funnel**, so
-Claude can use it from the web, desktop and phone apps with your computer off, and
-without a domain name or opening ports. Claude connects with **OAuth**: you sign in with
+Claude and ChatGPT can use it from the web, desktop and phone apps with your computer off, and
+without a domain name or opening ports. Both connect with **OAuth**: you sign in with
 Google, and only your account gets access.
 
 > **Unofficial.** Not affiliated with, endorsed or supported by Google, Fitbit or
@@ -19,6 +19,16 @@ Google, and only your account gets access.
 - "How did I sleep last night, and how does it compare with my last week?"
 - "How has my resting heart rate and HRV trended this month?"
 - "Show my steps per week since September"
+
+## Tested with
+
+| Client | How to connect |
+| --- | --- |
+| Claude (web, desktop, mobile) | Settings → Connectors → Add custom connector |
+| ChatGPT | Developer mode → Settings → Apps → Create app (OAuth) |
+
+Other MCP clients that support remote servers with OAuth (dynamic client registration)
+should also work.
 
 ## Install
 
@@ -33,15 +43,15 @@ You'll need:
 - Home Assistant OS or Supervised (amd64 or aarch64)
 - A Google account with Fitbit / Pixel Watch data, and a Google Cloud project (free)
 - A free Tailscale account
-- A Claude plan that supports custom connectors
+- Claude (a plan with custom connectors) or ChatGPT (a plan with Developer mode)
 
 Setup takes about 20–30 minutes, once.
 
 ## How it works
 
 ```
-Claude ──HTTPS──▶ Tailscale Funnel ──▶ this app (on your HA box) ──▶ Google Health API
-          OAuth (Google sign-in)          read-only scopes
+Claude / ChatGPT ──HTTPS──▶ Tailscale Funnel ──▶ this app (on your HA box) ──▶ Google Health API
+                   OAuth (Google sign-in)          read-only scopes
 ```
 
 - **Bring your own Google OAuth client.** Each user creates their own Google Cloud
@@ -49,7 +59,7 @@ Claude ──HTTPS──▶ Tailscale Funnel ──▶ this app (on your HA box)
   verification is needed for personal use.
 - **Read-only.** Only read-only Google Health scopes are requested.
 - **Narrow exposure.** Funnel publishes only this app, not Home Assistant.
-- **Revocable.** Claude's tokens are stored hashed and can be revoked from the app's panel.
+- **Revocable.** Connected apps' tokens are stored hashed and can be revoked from the app's panel.
 
 See [DOCS.md](google_health_mcp/DOCS.md) for the full security notes.
 

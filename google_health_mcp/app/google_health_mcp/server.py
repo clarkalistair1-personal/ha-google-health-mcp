@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -89,9 +90,27 @@ SOURCES = {
 }
 Source = Literal["all", "wearables", "google"]
 
+def _app_version() -> str:
+    """Single source of truth: the `version:` line of the app's config.yaml.
+
+    The Dockerfile copies config.yaml next to the code; running from a checkout,
+    it is two directories up."""
+    here = Path(__file__).resolve()
+    for candidate in (here.parents[1] / "config.yaml", here.parents[2] / "config.yaml"):
+        try:
+            m = re.search(r'^version:\s*"?([^"\s]+)"?', candidate.read_text(), re.M)
+            if m:
+                return m.group(1)
+        except OSError:
+            continue
+    return "dev"
+
+
+APP_VERSION = _app_version()
+
 mcp = MCPServer(
     "google-health",
-    version="0.1.0",
+    version=APP_VERSION,
     instructions=(
         "Read-only access to the user's Google Health data (Fitbit / Pixel Watch). "
         "Dates are the user's local calendar dates (YYYY-MM-DD); end dates are exclusive. "

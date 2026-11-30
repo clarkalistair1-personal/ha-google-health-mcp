@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.3 — maintenance
+
+- Reproducible builds: every Python dependency (including transitive ones) is pinned to
+  an exact, tested version with SHA-256 hashes (`requirements.txt`, generated from
+  `requirements.in`); the image installs with `--require-hashes`.
+- The MCP server now reports the app's real version, read from `config.yaml`.
+- Ingress check documented; `GHMCP_INGRESS_IPS` environment override for non-standard
+  Supervisor networks.
+- Panel: "Connecting Claude or ChatGPT" with instructions for both.
+- Dependabot keeps pinned dependencies, the Tailscale image and GitHub Actions up to date
+  through tested pull requests.
+
 ## 0.3.2 — hardening
 
 - The owner email (which decides who may connect) now comes only from a signature-verified

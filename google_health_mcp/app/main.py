@@ -40,7 +40,13 @@ from google_health_mcp.server import (  # noqa: E402
     CLIENT_SECRET, CONFIG_DIR, SCOPES, TOKEN_FILE, _load_credentials, mcp, write_private,
 )
 
-INGRESS_IP = "172.30.32.2"  # Supervisor's ingress proxy; the panel only answers to it
+# Home Assistant documents that ingress requests always arrive from the Supervisor's proxy
+# at 172.30.32.2 and recommends apps allow only that address. Requests through Funnel come
+# from 127.0.0.1, so they can never match. GHMCP_INGRESS_IPS (comma-separated) overrides it
+# for non-standard Supervisor networks; there is deliberately no UI option, because
+# widening it would expose the setup panel.
+INGRESS_IPS = frozenset(
+    ip.strip() for ip in os.environ.get("GHMCP_INGRESS_IPS", "172.30.32.2").split(",") if ip.strip())
 LOOPBACK_REDIRECT = "http://localhost:8765/"  # Desktop-client fallback: user pastes it back
 SECRET_FILE = CONFIG_DIR / "connector_secret.txt"
 OWNER_FILE = CONFIG_DIR / "owner_email.txt"
@@ -129,7 +135,7 @@ def _save_health_credentials(creds) -> None:
 # --------------------------------------------------------------------------- helpers
 
 def _ingress_only(request: Request) -> Response | None:
-    if not request.client or request.client.host != INGRESS_IP:
+    if not request.client or request.client.host not in INGRESS_IPS:
         return Response("Not found", status_code=404)
     return None
 
@@ -228,7 +234,7 @@ with this authorised redirect URI:</p>
     # Connecting Claude
     ts = tailscale_funnel.INFO
     parts.append(f"""
-<h2>Connecting Claude</h2>
+<h2>Connecting Claude or ChatGPT</h2>
 <p class="{"ok" if ts["state"] == "running" else "bad"}">Tailscale Funnel: {html.escape(ts["message"] or ts["state"] or "")}</p>""")
     problem = STATE["problem"]
     if STATE["mode"] == "oauth" and CLIENT_SECRET.exists() and not web_client():
@@ -241,8 +247,9 @@ with this authorised redirect URI:</p>
         if STATE["mode"] == "oauth":
             allowed = ", ".join(sorted(allowed_emails())) or "nobody yet (sign in to Google Health first)"
             parts.append(f"""
-<p>In claude.ai go to <strong>Settings, Connectors, Add custom connector</strong> and paste this URL.
-Leave the OAuth fields blank: Claude registers itself and you sign in with Google.</p>
+<p><strong>Claude:</strong> Settings, Connectors, Add custom connector; paste this URL and leave the
+OAuth fields blank. <strong>ChatGPT:</strong> turn on Developer mode, then Settings, Apps,
+Create app; paste this URL and choose OAuth. Either way you then sign in with Google.</p>
 <p><input type="text" readonly value="{html.escape(url)}" onclick="this.select()"></p>
 <p>Google accounts allowed to connect: <strong>{html.escape(allowed)}</strong></p>""")
             sessions = STATE["provider"].active_sessions()
@@ -255,7 +262,7 @@ Leave the OAuth fields blank: Claude registers itself and you sign in with Googl
 <form method="post" action="revoke-all"><button type="submit">Sign out all connected apps</button></form>""")
         else:
             parts.append(f"""
-<p>Add this URL as a custom connector in claude.ai (leave the OAuth fields blank):</p>
+<p>Add this URL as a custom connector in Claude (leave the OAuth fields blank) or as an app in ChatGPT:</p>
 <p><input type="text" readonly value="{html.escape(url)}" onclick="this.select()"></p>
 <p>Treat it like a password: the secret in it is the only protection. Delete
 <code>connector_secret.txt</code> from the app's data and restart to rotate it.</p>""")

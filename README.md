@@ -69,7 +69,9 @@ See [DOCS.md](google_health_mcp/DOCS.md) for the full security notes.
   (`daily_resting_heart_rate.date`), although the reference docs show camelCase.
 - `dailyRollUp` limits ranges to 90 days (14 for some types); the server chunks
   automatically.
-- Tests: `pip install -r google_health_mcp/requirements.txt pytest pyyaml && pytest tests`
+- Dependencies are pinned with hashes in `google_health_mcp/requirements.txt`, generated
+  from `requirements.in` with `pip-compile --generate-hashes --strip-extras --allow-unsafe`.
+- Tests: `pip install --require-hashes -r google_health_mcp/requirements.txt && pip install pytest pyyaml && pytest tests`
 
 ## Licence
 

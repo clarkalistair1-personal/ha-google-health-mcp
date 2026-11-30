@@ -103,6 +103,19 @@ mcp = MCPServer(
 
 # --------------------------------------------------------------------------- auth
 
+def write_private(path: Path, text: str) -> None:
+    """Write a file readable only by this process's user (mode 0600), atomically.
+
+    Re-applies 0600 even if an existing or restored file had broader permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
 def _load_credentials() -> Credentials:
     if not TOKEN_FILE.exists():
         raise RuntimeError(
@@ -117,7 +130,7 @@ def _load_credentials() -> Credentials:
                 "Google refused the stored refresh token (OAuth apps in 'Testing' "
                 f"status expire them after 7 days). {REAUTH_HINT}."
             ) from exc
-        TOKEN_FILE.write_text(creds.to_json())
+        write_private(TOKEN_FILE, creds.to_json())
     return creds
 
 
@@ -131,12 +144,7 @@ def run_auth_flow() -> None:
         )
     flow = InstalledAppFlow.from_client_secrets_file(str(CLIENT_SECRET), SCOPES)
     creds = flow.run_local_server(port=0, access_type="offline", prompt="consent")
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    TOKEN_FILE.write_text(creds.to_json())
-    try:
-        TOKEN_FILE.chmod(0o600)
-    except OSError:
-        pass
+    write_private(TOKEN_FILE, creds.to_json())
     print(f"Signed in. Token saved to {TOKEN_FILE}")
 
 
@@ -172,6 +180,14 @@ def _range(start_date: str, end_date: str | None) -> tuple[dt.date, dt.date]:
     if end <= start:
         raise ValueError("end_date must be after start_date (end is exclusive).")
     return start, end
+
+
+def _clamp(value: int, upper: int) -> int:
+    """Bound a caller-supplied result size to 1..upper."""
+    try:
+        return max(1, min(int(value), upper))
+    except (TypeError, ValueError):
+        return min(50, upper)
 
 
 def _camel(kebab: str) -> str:
@@ -382,7 +398,7 @@ async def list_data_points(
     _check_type(data_type, DATA_TYPES)
     start, end = _range(start_date, end_date)
     return await _list(data_type, start, end, source=source,
-                       max_points=max(1, min(max_points, 10_000)), filter_override=filter)
+                       max_points=_clamp(max_points, 10_000), filter_override=filter)
 
 
 @mcp.tool()
@@ -412,9 +428,9 @@ async def get_sleep(
 
 @mcp.tool()
 async def list_exercises(start_date: str, end_date: str | None = None, max_points: int = 50) -> dict:
-    """Exercise sessions (runs, walks, workouts) started between two local dates."""
+    """Exercise sessions (runs, walks, workouts) started between two local dates (max 500)."""
     start, end = _range(start_date, end_date)
-    return await _list("exercise", start, end, source=None, max_points=max_points)
+    return await _list("exercise", start, end, source=None, max_points=_clamp(max_points, 500))
 
 
 @mcp.tool()

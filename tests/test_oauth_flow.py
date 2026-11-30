@@ -91,7 +91,7 @@ def test_tokens_stored_hashed_and_revocable(app_env):
     with TestClient(app, base_url=PUBLIC, client=("172.30.32.2", 1)) as c:
         auth = {**ACCEPT, "Authorization": "Bearer " + tok.access_token}
         assert c.post("/mcp", json=INIT, headers=auth).status_code == 200
-        assert "Signed-in Claude sessions (1)" in c.get("/").text
+        assert "Connected apps (1)" in c.get("/").text
         c.post("/revoke-all", follow_redirects=False)
         assert c.post("/mcp", json=INIT, headers=auth).status_code == 401
 

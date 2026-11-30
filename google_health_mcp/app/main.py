@@ -25,7 +25,8 @@ os.environ.setdefault(
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
 import uvicorn  # noqa: E402
-from google.auth import jwt as google_jwt  # noqa: E402
+from google.auth.transport.requests import Request as GoogleRequest  # noqa: E402
+from google.oauth2 import id_token as google_id_token  # noqa: E402
 from google_auth_oauthlib.flow import Flow  # noqa: E402
 from mcp.server.auth.provider import ProviderTokenVerifier  # noqa: E402
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions  # noqa: E402
@@ -36,7 +37,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response  # noqa
 import oauth  # noqa: E402
 import tailscale_funnel  # noqa: E402
 from google_health_mcp.server import (  # noqa: E402
-    CLIENT_SECRET, CONFIG_DIR, SCOPES, TOKEN_FILE, _load_credentials, mcp,
+    CLIENT_SECRET, CONFIG_DIR, SCOPES, TOKEN_FILE, _load_credentials, mcp, write_private,
 )
 
 INGRESS_IP = "172.30.32.2"  # Supervisor's ingress proxy; the panel only answers to it
@@ -65,8 +66,7 @@ OPTIONS = _options()
 def connector_secret() -> str:
     if not SECRET_FILE.exists():
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        SECRET_FILE.write_text(secrets.token_urlsafe(32))
-        SECRET_FILE.chmod(0o600)
+        write_private(SECRET_FILE, secrets.token_urlsafe(32))
     return SECRET_FILE.read_text().strip()
 
 
@@ -102,15 +102,28 @@ def allowed_emails() -> set[str]:
     return {owner} if owner else set()
 
 
+def _verified_email(raw_id_token: str, client_id: str) -> str:
+    """Verify Google's ID token (signature, issuer, expiry, audience) and return its email."""
+    claims = google_id_token.verify_oauth2_token(
+        raw_id_token, GoogleRequest(), audience=client_id, clock_skew_in_seconds=10)
+    if not claims.get("email_verified"):
+        raise ValueError("Google reports this account's email address as unverified.")
+    email = (claims.get("email") or "").lower()
+    if not email:
+        raise ValueError("Google did not return an email address for this account.")
+    return email
+
+
 def _save_health_credentials(creds) -> None:
-    TOKEN_FILE.write_text(creds.to_json())
-    TOKEN_FILE.chmod(0o600)
+    """Store the Google Health token and record the verified owner email.
+
+    The owner email decides who may connect Claude/ChatGPT, so it is taken only from a
+    signature-verified ID token issued to this app's own client ID."""
     raw_id = getattr(creds, "id_token", None)
-    if raw_id:
-        # Straight from Google's token endpoint over TLS, so no signature check needed here.
-        email = (google_jwt.decode(raw_id, verify=False).get("email") or "").lower()
-        if email:
-            OWNER_FILE.write_text(email)
+    email = _verified_email(raw_id, creds.client_id) if raw_id else None
+    write_private(TOKEN_FILE, creds.to_json())
+    if email:
+        write_private(OWNER_FILE, email)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -237,9 +250,9 @@ Leave the OAuth fields blank: Claude registers itself and you sign in with Googl
                 f"<tr><td>{html.escape(str(s['client']))}</td><td>{html.escape(str(s['account']))}</td>"
                 f"<td>{time.strftime('%d %b %Y', time.localtime(s['expires']))}</td></tr>" for s in sessions)
             parts.append(f"""
-<h2>Signed-in Claude sessions ({len(sessions)})</h2>
+<h2>Connected apps ({len(sessions)})</h2>
 {f"<table><tr><th>Client</th><th>Account</th><th>Expires</th></tr>{rows}</table>" if sessions else "<p>None.</p>"}
-<form method="post" action="revoke-all"><button type="submit">Sign out all Claude sessions</button></form>""")
+<form method="post" action="revoke-all"><button type="submit">Sign out all connected apps</button></form>""")
         else:
             parts.append(f"""
 <p>Add this URL as a custom connector in claude.ai (leave the OAuth fields blank):</p>
@@ -260,9 +273,7 @@ async def save_client(request: Request) -> Response:
             raise ValueError("That isn't a Google OAuth client JSON (no 'web' or 'installed' section).")
     except Exception as exc:
         return _page(f'<p class="bad">{html.escape(str(exc))}</p><p><a href="./">Back</a></p>')
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    CLIENT_SECRET.write_text(json.dumps(data))
-    CLIENT_SECRET.chmod(0o600)
+    write_private(CLIENT_SECRET, json.dumps(data))
     return RedirectResponse("./", status_code=303)
 
 
@@ -282,7 +293,11 @@ async def finish(request: Request) -> Response:
         flow.fetch_token(code=code)
     except Exception as exc:
         return _page(f'<p class="bad">Google rejected the code: {html.escape(str(exc))}</p><p><a href="./">Back</a></p>')
-    _save_health_credentials(flow.credentials)
+    try:
+        _save_health_credentials(flow.credentials)
+    except Exception as exc:
+        return _page(f'<p class="bad">Could not verify the Google account: {html.escape(str(exc))}</p>'
+                     '<p><a href="./">Back</a></p>')
     return RedirectResponse("./", status_code=303)
 
 
@@ -325,7 +340,10 @@ async def google_callback(request: Request) -> Response:
             flow.fetch_token(code=code)
         except Exception as exc:
             return _done_page(False, f"Google rejected the sign-in: {exc}")
-        _save_health_credentials(flow.credentials)
+        try:
+            _save_health_credentials(flow.credentials)
+        except Exception as exc:
+            return _done_page(False, f"Could not verify the Google account: {exc}")
         return _done_page(True, "Signed in to Google Health. You can close this tab and reload the panel.")
 
     return Response("Not found", status_code=404)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import threading
 import time
@@ -51,11 +52,16 @@ def _h(token: str) -> str:
 
 
 class Store:
-    """Tiny JSON-file store; fine for a single-user app."""
+    """Tiny JSON-file store; fine for a single-user app.
+
+    Every read-modify-write of `data` must hold `lock` (re-entrant, so `save()` can be
+    called inside it). The provider methods hold it for their whole check-and-mutate
+    step, so concurrent refreshes or callbacks cannot both consume the same code/token,
+    even if the server is ever run with threads."""
 
     def __init__(self, path: Path):
         self.path = path
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.data: dict[str, dict] = {"clients": {}, "codes": {}, "access": {}, "refresh": {}}
         if path.exists():
             try:
@@ -72,9 +78,11 @@ class Store:
                     if not v.get("expires_at") or v["expires_at"] > now
                 }
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data))
-            tmp.chmod(0o600)
-            tmp.replace(self.path)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                json.dump(self.data, fh)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
 
 
 class GoogleLoginProvider:
@@ -91,12 +99,14 @@ class GoogleLoginProvider:
 
     # ---- clients (dynamic registration) ---------------------------------------
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        raw = self.store.data["clients"].get(client_id)
+        with self.store.lock:
+            raw = self.store.data["clients"].get(client_id)
         return OAuthClientInformationFull.model_validate(raw) if raw else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        self.store.data["clients"][client_info.client_id] = client_info.model_dump(mode="json")
-        self.store.save()
+        with self.store.lock:
+            self.store.data["clients"][client_info.client_id] = client_info.model_dump(mode="json")
+            self.store.save()
 
     # ---- authorise: hand off to Google ----------------------------------------
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
@@ -160,7 +170,7 @@ class GoogleLoginProvider:
                 error_description=f"{email} is not allowed to use this server.", state=params.state,
             )
         auth_code = secrets.token_urlsafe(32)
-        self.store.data["codes"][_h(auth_code)] = {
+        record = {
             "code": auth_code,
             "client_id": pending["client_id"],
             "scopes": params.scopes or [SCOPE],
@@ -171,12 +181,15 @@ class GoogleLoginProvider:
             "resource": params.resource,
             "subject": email,
         }
-        self.store.save()
+        with self.store.lock:
+            self.store.data["codes"][_h(auth_code)] = record
+            self.store.save()
         return construct_redirect_uri(str(params.redirect_uri), code=auth_code, state=params.state)
 
     # ---- codes and tokens ------------------------------------------------------
     async def load_authorization_code(self, client: OAuthClientInformationFull, authorization_code: str):
-        raw = self.store.data["codes"].get(_h(authorization_code))
+        with self.store.lock:
+            raw = self.store.data["codes"].get(_h(authorization_code))
         if not raw or raw["client_id"] != client.client_id:
             return None
         return AuthorizationCode.model_validate(raw)
@@ -185,64 +198,77 @@ class GoogleLoginProvider:
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
         now = int(time.time())
         common = {"client_id": client_id, "scopes": scopes, "resource": resource, "subject": subject}
-        self.store.data["access"][_h(access)] = {**common, "expires_at": now + ACCESS_TTL, "refresh": _h(refresh)}
-        self.store.data["refresh"][_h(refresh)] = {**common, "expires_at": now + REFRESH_TTL, "access": _h(access)}
-        self.store.save()
+        with self.store.lock:
+            self.store.data["access"][_h(access)] = {**common, "expires_at": now + ACCESS_TTL, "refresh": _h(refresh)}
+            self.store.data["refresh"][_h(refresh)] = {**common, "expires_at": now + REFRESH_TTL, "access": _h(access)}
+            self.store.save()
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TTL,
                           scope=" ".join(scopes), refresh_token=refresh)
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull, authorization_code) -> OAuthToken:
-        if not self.store.data["codes"].pop(_h(authorization_code.code), None):
+        with self.store.lock:  # consume-once: only one exchange can pop the code
+            used = self.store.data["codes"].pop(_h(authorization_code.code), None)
+            if used:
+                self.store.save()
+        if not used:
             raise TokenError("invalid_grant", "Authorisation code already used.")
         return self._issue(client.client_id, authorization_code.scopes,
                            authorization_code.resource, authorization_code.subject)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str):
-        raw = self.store.data["refresh"].get(_h(refresh_token))
+        with self.store.lock:
+            raw = self.store.data["refresh"].get(_h(refresh_token))
         if not raw or raw["client_id"] != client.client_id or raw["expires_at"] < time.time():
             return None
         return RefreshToken(token=refresh_token, **{k: raw[k] for k in ("client_id", "scopes", "expires_at", "resource", "subject")})
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token, scopes: list[str]) -> OAuthToken:
-        old = self.store.data["refresh"].pop(_h(refresh_token.token), None)
+        with self.store.lock:  # rotate atomically: the old pair is consumed exactly once
+            old = self.store.data["refresh"].pop(_h(refresh_token.token), None)
+            if old:
+                self.store.data["access"].pop(old.get("access", ""), None)
+                self.store.save()
         if not old:
             raise TokenError("invalid_grant", "Refresh token already used.")
-        self.store.data["access"].pop(old.get("access", ""), None)
         if refresh_token.subject not in self.get_allowed_emails():
-            self.store.save()
             raise TokenError("invalid_grant", "This Google account is no longer allowed.")
         return self._issue(client.client_id, scopes or refresh_token.scopes, refresh_token.resource, refresh_token.subject)
 
     async def load_access_token(self, token: str):
-        raw = self.store.data["access"].get(_h(token))
+        with self.store.lock:
+            raw = self.store.data["access"].get(_h(token))
         if not raw or raw["expires_at"] < time.time() or raw.get("subject") not in self.get_allowed_emails():
             return None
         return AccessToken(token=token, **{k: raw[k] for k in ("client_id", "scopes", "expires_at", "resource", "subject")})
 
     async def revoke_token(self, token) -> None:
         h = _h(token.token)
-        a = self.store.data["access"].pop(h, None)
-        r = self.store.data["refresh"].pop(h, None)
-        if a:
-            self.store.data["refresh"].pop(a.get("refresh", ""), None)
-        if r:
-            self.store.data["access"].pop(r.get("access", ""), None)
-        self.store.save()
+        with self.store.lock:
+            a = self.store.data["access"].pop(h, None)
+            r = self.store.data["refresh"].pop(h, None)
+            if a:
+                self.store.data["refresh"].pop(a.get("refresh", ""), None)
+            if r:
+                self.store.data["access"].pop(r.get("access", ""), None)
+            self.store.save()
 
     # ---- panel helpers ---------------------------------------------------------
     def revoke_all(self) -> int:
-        n = len(self.store.data["refresh"])
-        self.store.data["access"].clear()
-        self.store.data["refresh"].clear()
-        self.store.data["codes"].clear()
-        self.store.save()
+        with self.store.lock:
+            n = len(self.store.data["refresh"])
+            self.store.data["access"].clear()
+            self.store.data["refresh"].clear()
+            self.store.data["codes"].clear()
+            self.store.save()
         return n
 
     def active_sessions(self) -> list[dict]:
         now = time.time()
-        clients = self.store.data["clients"]
+        with self.store.lock:
+            clients = dict(self.store.data["clients"])
+            refresh = list(self.store.data["refresh"].values())
         return [
             {"client": (clients.get(v["client_id"]) or {}).get("client_name") or v["client_id"][:8],
              "account": v.get("subject"), "expires": v["expires_at"]}
-            for v in self.store.data["refresh"].values() if v["expires_at"] > now
+            for v in refresh if v["expires_at"] > now
         ]

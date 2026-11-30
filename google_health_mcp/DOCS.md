@@ -119,7 +119,7 @@ Google's own daily roll-up, which already combines devices.
   interface.
 - **OAuth on the endpoint.** Each connected app gets a 1-hour access token and a rotating 90-day
   refresh token, issued only after Google sign-in with an allowed account. Tokens are
-  stored only as SHA-256 hashes. **Sign out all Claude sessions** in the panel revokes
+  stored only as SHA-256 hashes. **Sign out all connected apps** in the panel revokes
   every connected app (Claude and ChatGPT) immediately.
 - **Your data stays yours.** Health data goes from Google to this app to your Claude
   or ChatGPT conversation; the app stores nothing but OAuth tokens and settings in its `/data`

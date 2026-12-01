@@ -91,15 +91,22 @@ Then, in a new chat with the connector or app enabled, try:
 | Tool | What it does |
 | --- | --- |
 | `day_summary` | One date: steps, distance, calories, AZM, resting HR, HRV, main sleep |
-| `daily_rollup` | Per-day or per-N-day totals over any range |
+| `daily_rollup` | Per-day or per-N-day totals over any range; for resting HR, HRV, SpO2 and breathing rate, daily values or N-day average/min/max |
 | `get_sleep` | Sleep by the date it ended; stage totals by default (`detail` for minute-by-minute, `all_devices` for every device and naps) |
 | `list_exercises` | Exercise sessions |
 | `list_data_points` | Raw points for any data type (capped; heart rate is high volume) |
 | `list_data_types` | The data types the server knows |
+| `list_devices` | Devices that recorded recently and which one is used |
 
-If you wear two devices (e.g. a watch and a band), the summary uses the device that
-recorded your main sleep and lists the other as ignored. Activity totals come from
-Google's own daily roll-up, which already combines devices.
+**Two devices?** Google keeps every device's records, and its "main sleep" flag can move
+between devices from night to night. The app therefore keeps **one record per day** for
+sleep, resting heart rate, HRV and other daily values: from your **Preferred device**
+(app option) whenever it recorded that day, otherwise from the device that recorded the
+most days in the range. Ask "list my devices" to see the exact names, then set
+`preferred_device` (e.g. `Pixel Watch 4`). Responses name the device used and any
+ignored. `all_devices: true` on `get_sleep` / `list_data_points` returns everything.
+Activity totals (steps, distance, calories, AZM) come from Google's own daily roll-up,
+which already combines devices.
 
 ## Options
 
@@ -109,6 +116,7 @@ Google's own daily roll-up, which already combines devices.
 | `allowed_emails` | empty | Google accounts allowed to connect Claude. Empty = the account signed in to Google Health. |
 | `tailscale_hostname` | `google-health` | Machine name in your tailnet. |
 | `public_url` | — | Only if you expose the app another way than the built-in Funnel. |
+| `preferred_device` | — | Device to use for sleep, resting HR and HRV when you wear two (e.g. `Pixel Watch 4`). |
 
 ## Security
 

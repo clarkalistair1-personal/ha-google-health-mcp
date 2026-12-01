@@ -1,5 +1,5 @@
 name: Health MCP for Google Health
-version: "0.3.3"
+version: "0.3.4"
 slug: google_health_mcp
 url: https://github.com/clarkalistair1-personal/ha-google-health-mcp
 description: Let Claude read your Fitbit / Pixel Watch data via the Google Health API (unofficial)
@@ -24,6 +24,7 @@ schema:
   allowed_emails:
     - email
   public_url: url?
+  preferred_device: str?
 ports:
   8099/tcp: null
 ports_description:

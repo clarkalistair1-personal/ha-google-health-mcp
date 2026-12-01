@@ -274,7 +274,22 @@ async def _list(data_type: str, start: dt.date, end: dt.date, *, source: Source 
 
 
 
-# --------------------------------------------------------------------------- de-duplication
+# --------------------------------------------------------------------------- one device per day
+#
+# Google keeps every device's records. With two devices (e.g. a watch and a band) it
+# returns two sleep sessions and two resting-HR/HRV values per day, and its "main sleep"
+# flag can sit on either device, or both. To stay consistent, everything here keeps ONE
+# record per day by this rule:
+#   1. the preferred device (GOOGLE_HEALTH_PREFERRED_DEVICE / app option preferred_device)
+#      whenever it recorded that day;
+#   2. otherwise the device that recorded the most days in the requested range;
+#   3. otherwise whatever exists that day.
+# Sleep then takes that device's longest session ending that day.
+
+def preferred_device_setting() -> str | None:
+    value = os.environ.get("GOOGLE_HEALTH_PREFERRED_DEVICE", "").strip()
+    return value or None
+
 
 def _device(point: dict) -> str | None:
     return ((point.get("dataSource") or {}).get("device") or {}).get("displayName")
@@ -285,21 +300,76 @@ def _payload(point: dict) -> dict:
     return next((v for k, v in point.items() if k not in ("name", "dataSource") and isinstance(v, dict)), {})
 
 
-def _main_sleeps(points: list[dict]) -> list[dict]:
-    """Keep only the sessions Google marks as main sleep; fall back to all if none are."""
-    main = [p for p in points if (_payload(p).get("metadata") or {}).get("mainSleep")]
-    return main or points
+def _offset_seconds(value: str | None) -> int:
+    try:
+        return int(float(str(value or "0s").rstrip("s")))
+    except ValueError:
+        return 0
+
+
+def _point_day(point: dict) -> str | None:
+    """The local calendar day a point belongs to: its date, or the day a sleep ended."""
+    payload = _payload(point)
+    if isinstance(payload.get("date"), dict):
+        d = payload["date"]
+        return f"{d['year']:04d}-{d['month']:02d}-{d['day']:02d}"
+    interval = payload.get("interval") or {}
+    end = interval.get("endTime")
+    if end:
+        t = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
+        t += dt.timedelta(seconds=_offset_seconds(interval.get("endUtcOffset")))
+        return t.date().isoformat()
+    return None
+
+
+def _sleep_minutes(point: dict) -> int:
+    try:
+        return int((_payload(point).get("summary") or {}).get("minutesAsleep") or 0)
+    except ValueError:
+        return 0
+
+
+def effective_device(points: list[dict], preferred: str | None = None) -> str | None:
+    """Rule 1 or 2: the configured device if present, else the device covering most days."""
+    preferred = preferred or preferred_device_setting()
+    devices = {_device(p) for p in points if _device(p)}
+    if preferred and preferred in devices:
+        return preferred
+    days: dict[str, set] = {}
+    mains: dict[str, int] = {}
+    for p in points:
+        d = _device(p)
+        if d:
+            days.setdefault(d, set()).add(_point_day(p))
+            mains[d] = mains.get(d, 0) + bool((_payload(p).get("metadata") or {}).get("mainSleep"))
+    if not days:
+        return None
+    return max(sorted(days), key=lambda d: (len(days[d]), mains.get(d, 0)))
+
+
+def one_per_day(points: list[dict], preferred: str | None = None) -> tuple[list[dict], str | None]:
+    """Keep one record per local day (newest day first). Returns (points, device rule used)."""
+    device = effective_device(points, preferred)
+    by_day: dict[str, list[dict]] = {}
+    for p in points:
+        by_day.setdefault(_point_day(p) or "", []).append(p)
+    kept = []
+    for day in sorted(by_day, reverse=True):
+        candidates = [p for p in by_day[day] if _device(p) == device] or by_day[day]
+        kept.append(max(candidates, key=lambda p: (
+            _sleep_minutes(p), bool((_payload(p).get("metadata") or {}).get("mainSleep")))))
+    return kept, device
 
 
 def _compact_sleep(point: dict) -> dict:
     s = _payload(point)
     summary = s.get("summary") or {}
     return {
+        "night_ending": _point_day(point),
         "device": _device(point),
         "start": (s.get("interval") or {}).get("startTime"),
         "end": (s.get("interval") or {}).get("endTime"),
         "type": s.get("type"),
-        "main_sleep": bool((s.get("metadata") or {}).get("mainSleep")),
         "minutes_asleep": summary.get("minutesAsleep"),
         "minutes_awake": summary.get("minutesAwake"),
         "minutes_in_sleep_period": summary.get("minutesInSleepPeriod"),
@@ -310,12 +380,27 @@ def _compact_sleep(point: dict) -> dict:
     }
 
 
-def _pick_device(points: list[dict], preferred: str | None) -> list[dict]:
-    """When several devices recorded the same thing, keep the preferred device's points."""
-    if preferred and any(_device(p) == preferred for p in points):
-        return [p for p in points if _device(p) == preferred]
-    first = _device(points[0]) if points else None
-    return [p for p in points if _device(p) == first]
+def _daily_values(point: dict) -> dict:
+    """Flatten a daily point to {field: number}, dropping the date."""
+    out = {}
+    for k, v in _payload(point).items():
+        if k == "date" or isinstance(v, (dict, list)):
+            continue
+        try:
+            out[k] = float(v) if isinstance(v, str) else v
+        except ValueError:
+            out[k] = v
+    return out
+
+
+def _device_note(device: str | None, others: set[str]) -> dict:
+    note: dict[str, Any] = {"device_used": device}
+    if others - {device}:
+        note["other_devices_ignored"] = sorted(others - {device})
+    if not preferred_device_setting() and len(others | {device}) > 1:
+        note["tip"] = ("Two devices recorded data; set the app option preferred_device "
+                       "so every day uses the same one.")
+    return note
 
 
 # --------------------------------------------------------------------------- tools
@@ -324,7 +409,8 @@ def _pick_device(points: list[dict], preferred: str | None) -> list[dict]:
 def list_data_types() -> dict:
     """List the data types this server knows, what they hold and whether daily_rollup supports them."""
     return {
-        name: {"description": desc, "kind": kind, "rollup": name in ROLLUP_TYPES}
+        name: {"description": desc, "kind": kind,
+               "rollup": "raw daily values" if kind == "daily" else (name in ROLLUP_TYPES)}
         for name, (kind, desc) in DATA_TYPES.items()
     }
 
@@ -341,16 +427,21 @@ async def daily_rollup(
 
     Args:
         data_type: e.g. steps, distance, active-zone-minutes, total-calories, weight,
-            heart-rate, daily-resting-heart-rate (returns personal range).
+            heart-rate, daily-resting-heart-rate, daily-heart-rate-variability.
+            Daily types return one value per day from one device (see preferred_device),
+            or the average/min/max per window when window_days > 1.
         start_date: first local date, YYYY-MM-DD (inclusive).
         end_date: last local date, YYYY-MM-DD (exclusive). Defaults to start_date + 1 day.
         window_days: bucket size in days (1 = per day, 7 = per week).
         source: all (default), wearables (watch/tracker only) or google (first-party incl. manual).
     """
-    _check_type(data_type, ROLLUP_TYPES)
+    daily_kinds = {n for n, (k, _) in DATA_TYPES.items() if k == "daily"}
+    _check_type(data_type, ROLLUP_TYPES | daily_kinds)
     start, end = _range(start_date, end_date)
     if window_days < 1:
         raise ValueError("window_days must be at least 1.")
+    if data_type in daily_kinds:
+        return await _daily_rollup_from_points(data_type, start, end, window_days)
     max_span = 14 if data_type in ROLLUP_14_DAY else 90
     if window_days > max_span:
         raise ValueError(f"window_days can be at most {max_span} for {data_type}.")
@@ -392,6 +483,40 @@ async def daily_rollup(
     }
 
 
+async def _daily_rollup_from_points(data_type: str, start: dt.date, end: dt.date, window_days: int) -> dict:
+    """Google's dailyRollUp doesn't serve the daily-summary types reliably, so build the
+    buckets from the raw daily points (one device per day)."""
+    raw = await _list(data_type, start, end, source=None, max_points=10_000)
+    points, device = one_per_day(raw["data_points"])
+    by_day = {_point_day(p): _daily_values(p) for p in points}
+    buckets: list[dict] = []
+    cursor = start
+    while cursor < end:
+        w_end = min(cursor + dt.timedelta(days=window_days), end)
+        days = [(cursor + dt.timedelta(days=i)).isoformat() for i in range((w_end - cursor).days)]
+        values = [by_day[d] for d in days if d in by_day]
+        if values:
+            if window_days == 1:
+                bucket = dict(values[0])
+            else:
+                bucket = {"days_with_data": len(values)}
+                for key in sorted({k for v in values for k in v}):
+                    nums = [v[key] for v in values if isinstance(v.get(key), (int, float))]
+                    if nums:
+                        bucket[f"{key}_avg"] = round(sum(nums) / len(nums), 2)
+                        bucket[f"{key}_min"] = min(nums)
+                        bucket[f"{key}_max"] = max(nums)
+            buckets.append({"start": cursor.isoformat(), "end": w_end.isoformat(), **bucket})
+        cursor = w_end
+    return {
+        "data_type": data_type,
+        "window_days": window_days,
+        **_device_note(device, {_device(p) for p in raw["data_points"] if _device(p)}),
+        "note": "Built from daily values; days with no data are omitted.",
+        "buckets": buckets,
+    }
+
+
 @mcp.tool()
 async def list_data_points(
     data_type: str,
@@ -400,6 +525,7 @@ async def list_data_points(
     source: Source | None = None,
     max_points: int = 200,
     filter: str | None = None,
+    all_devices: bool = False,
 ) -> dict:
     """Raw data points for a data type between two local dates (newest first).
 
@@ -411,13 +537,21 @@ async def list_data_points(
         start_date: YYYY-MM-DD (inclusive). end_date: YYYY-MM-DD (exclusive, default +1 day).
         source: optional all / wearables / google (ignored for sleep).
         max_points: cap on returned points to protect the context window (default 200).
+        all_devices: for sleep and daily types, return every device's records instead of
+            one per day (see preferred_device).
         filter: optional raw AIP-160 filter that replaces the generated one,
             e.g. 'heartRate.sample_time.civil_time >= "2026-11-29T18:00:00"'.
     """
     _check_type(data_type, DATA_TYPES)
     start, end = _range(start_date, end_date)
-    return await _list(data_type, start, end, source=source,
-                       max_points=_clamp(max_points, 10_000), filter_override=filter)
+    result = await _list(data_type, start, end, source=source,
+                         max_points=_clamp(max_points, 10_000), filter_override=filter)
+    if not all_devices and DATA_TYPES[data_type][0] in ("daily", "sleep"):
+        devices = {_device(p) for p in result["data_points"] if _device(p)}
+        result["data_points"], device = one_per_day(result["data_points"])
+        result["count"] = len(result["data_points"])
+        result.update(_device_note(device, devices))
+    return result
 
 
 @mcp.tool()
@@ -427,19 +561,25 @@ async def get_sleep(
     detail: bool = False,
     all_devices: bool = False,
 ) -> dict:
-    """Sleep sessions that ENDED on the given local date(s).
+    """Sleep for the nights that ENDED on the given local date(s): one session per night.
 
-    For "last night" pass today's date: the session that ended this morning.
-    By default returns one session per night (Google's main sleep, so a watch and a
-    band recording the same night aren't both returned) with stage totals only.
+    For "last night" pass today's date: the session that ended this morning. With two
+    devices, every night comes from the same device (the preferred_device setting, else
+    the one that recorded most nights), falling back to the other only on nights the
+    preferred one missed.
 
     Args:
         detail: include the minute-by-minute stages and short awakenings.
-        all_devices: return every device's session and naps, not just main sleep.
+        all_devices: return every device's sessions and naps instead.
     """
     start, end = _range(start_date, end_date)
     result = await _list("sleep", start, end, source=None, max_points=100)
-    points = result["data_points"] if all_devices else _main_sleeps(result["data_points"])
+    raw = result["data_points"]
+    if all_devices:
+        points = raw
+    else:
+        points, device = one_per_day(raw)
+        result.update(_device_note(device, {_device(p) for p in raw if _device(p)}))
     result["data_points"] = points if detail else [_compact_sleep(p) for p in points]
     result["count"] = len(points)
     return result
@@ -455,11 +595,11 @@ async def list_exercises(start_date: str, end_date: str | None = None, max_point
 @mcp.tool()
 async def day_summary(date: str) -> dict:
     """One-call overview of a single local date: steps, distance, calories, Active Zone
-    Minutes, resting heart rate, HRV and the main sleep that ended that morning.
+    Minutes, resting heart rate, HRV and the sleep that ended that morning.
 
-    Where two devices recorded the same night (e.g. a watch and a band), the device
-    that recorded the main sleep is used for sleep, resting heart rate and HRV.
-    Activity totals come from Google's own daily roll-up across devices."""
+    Sleep, resting heart rate and HRV all come from ONE device (the preferred_device
+    setting, else the device that recorded the sleep). Activity totals come from Google's
+    own daily roll-up, which already combines devices."""
     day = _date(date)
     nxt = day + dt.timedelta(days=1)
     out: dict[str, Any] = {"date": day.isoformat()}
@@ -473,38 +613,55 @@ async def day_summary(date: str) -> dict:
     for t in ("steps", "distance", "total-calories", "active-zone-minutes"):
         await safe(t, daily_rollup(t, day.isoformat(), nxt.isoformat()))
     for t in ("sleep", "daily-resting-heart-rate", "daily-heart-rate-variability"):
-        await safe(t, _list(t, day, nxt, source=None, max_points=10))
+        await safe(t, _list(t, day, nxt, source=None, max_points=20))
 
-    # Flatten rollups to just the values.
     for t in ("steps", "distance", "total-calories", "active-zone-minutes"):
         if isinstance(out.get(t), dict) and "buckets" in out[t]:
             b = out[t]["buckets"]
             out[t] = {k: v for k, v in b[0].items() if k not in ("start", "end")} if b else None
 
-    # Sleep: main sleep only, compacted. Its device becomes the preferred device.
-    preferred = None
     devices: set[str] = set()
+    preferred = preferred_device_setting()
     if isinstance(out.get("sleep"), dict) and "data_points" in out["sleep"]:
         pts = out["sleep"]["data_points"]
         devices |= {d for d in map(_device, pts) if d}
-        main = _main_sleeps(pts)
-        main = _pick_device(main, None)  # if several devices still claim main sleep
-        preferred = _device(main[0]) if main else None
-        out["sleep"] = [_compact_sleep(p) for p in main] or None
+        kept, used = one_per_day(pts, preferred)
+        preferred = preferred or used
+        out["sleep"] = _compact_sleep(kept[0]) if kept else None
 
     for t in ("daily-resting-heart-rate", "daily-heart-rate-variability"):
         if isinstance(out.get(t), dict) and "data_points" in out[t]:
             pts = out[t]["data_points"]
             devices |= {d for d in map(_device, pts) if d}
-            chosen = _pick_device(pts, preferred)
-            out[t] = ({"device": _device(chosen[0]), **{k: v for k, v in _payload(chosen[0]).items() if k != "date"}}
-                      if chosen else None)
+            kept, used = one_per_day(pts, preferred)
+            out[t] = {"device": _device(kept[0]), **_daily_values(kept[0])} if kept else None
 
-    out["device_used"] = preferred
-    other = sorted(devices - {preferred}) if preferred else []
-    if other:
-        out["other_devices_ignored"] = other
+    out.update(_device_note(preferred, devices))
     return out
+
+
+@mcp.tool()
+async def list_devices(days: int = 14) -> dict:
+    """Devices that recorded sleep or resting heart rate recently, how many days each
+    covered, and which one the app uses (set preferred_device to fix the choice)."""
+    days = _clamp(days, 90)
+    end = dt.date.today() + dt.timedelta(days=1)
+    start = end - dt.timedelta(days=days)
+    coverage: dict[str, set] = {}
+    for t in ("sleep", "daily-resting-heart-rate"):
+        try:
+            pts = (await _list(t, start, end, source=None, max_points=1000))["data_points"]
+        except Exception:
+            continue
+        for p in pts:
+            if _device(p):
+                coverage.setdefault(_device(p), set()).add(_point_day(p))
+    return {
+        "range": [start.isoformat(), end.isoformat()],
+        "devices": {d: {"days_recorded": len(v)} for d, v in sorted(coverage.items())},
+        "preferred_device_setting": preferred_device_setting(),
+        "note": "Set the app option preferred_device to one of these names to always use it.",
+    }
 
 
 # --------------------------------------------------------------------------- entry

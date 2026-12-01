@@ -24,5 +24,12 @@ configuration:
     description: >-
       Only if you expose the app some other way than the built-in Tailscale Funnel, e.g.
       https://health.example.com
+  preferred_device:
+    name: Preferred device
+    description: >-
+      If you wear two devices (e.g. a Pixel Watch and a Fitbit), the name of the one to use
+      for sleep, resting heart rate and HRV, exactly as Google shows it (e.g. Pixel Watch 4).
+      The other device is only used on days the preferred one recorded nothing. Ask Claude
+      to "list my devices" to see the names.
 network:
   8099/tcp: Optional LAN port. Not needed with Tailscale Funnel.

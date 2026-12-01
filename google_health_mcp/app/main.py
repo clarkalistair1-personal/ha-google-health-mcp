@@ -67,6 +67,8 @@ def _options() -> dict:
 
 
 OPTIONS = _options()
+if (OPTIONS.get("preferred_device") or "").strip():
+    os.environ["GOOGLE_HEALTH_PREFERRED_DEVICE"] = OPTIONS["preferred_device"].strip()
 
 
 def connector_secret() -> str:

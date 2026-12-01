@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.4 — consistent device per day
+
+- Fixed: `daily_rollup` failed for resting heart rate, HRV and the other daily types.
+  They are now built from the daily values (per day, or N-day average/min/max).
+- Fixed: with two devices, sleep could come from different devices on different nights,
+  and occasionally twice for one night, because Google's "main sleep" flag moves between
+  devices. Sleep, resting HR and HRV now keep one record per day, from the new
+  **Preferred device** option whenever it recorded that day, otherwise the device that
+  recorded most days. Responses name the device used and any ignored.
+- `list_data_points` applies the same rule to sleep and daily types (`all_devices: true`
+  returns everything).
+- New `list_devices` tool shows which devices recorded recently.
+
 ## 0.3.3 — maintenance
 
 - Reproducible builds: every Python dependency (including transitive ones) is pinned to

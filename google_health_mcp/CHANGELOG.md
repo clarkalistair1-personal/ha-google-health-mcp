@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.5 — maintenance
+
+- CI: GitHub Actions updated by Dependabot (actions/checkout 7, actions/setup-python 7). No functional changes to the app.
+
 ## 0.3.4 — consistent device per day
 
 - Fixed: `daily_rollup` failed for resting heart rate, HRV and the other daily types.

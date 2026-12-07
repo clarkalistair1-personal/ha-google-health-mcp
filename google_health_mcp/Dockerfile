@@ -1,4 +1,4 @@
-FROM docker.io/tailscale/tailscale:v1.104.7 AS tailscale
+FROM docker.io/tailscale/tailscale:v1.106.3 AS tailscale
 
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 GOOGLE_HEALTH_MCP_DIR=/data
